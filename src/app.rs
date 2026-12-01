@@ -3835,7 +3835,7 @@ impl App {
     fn cycle_layout(&mut self) {
         self.layout = self.layout.next();
         self.config.layout = self.layout.as_str().to_string();
-        config::set_line("layout", self.layout.as_str());
+        config::set_line("layout", &format!("\"{}\"", self.layout.as_str()));
         let hint = match self.layout {
             LayoutMode::Full => "library · list · inspector · side panel",
             LayoutMode::Focus => "focus: list + side panel (no library sidebar)",

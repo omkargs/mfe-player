@@ -107,12 +107,16 @@ fn cached(url: &str) -> PathBuf {
     config::artwork_dir().join(hash(url))
 }
 
-/// Return a `file://` URL for an already-cached cover.
+/// Return a `file://` URL for an already-cached cover, converted to a real
+/// JPEG for MPRIS consumers.
 ///
-/// MPRIS consumers can read local files reliably; in particular, some widget
-/// artwork fetchers have trouble with remote CDN URLs or source image formats.
-/// We only advertise local art once it exists, leaving remote artwork as a
-/// fallback for consumers and for the period before mfe's download finishes.
+/// Several desktop widgets only ship Qt image readers for JPEG/PNG. Simply
+/// renaming a WebP/PNG cover to `.jpg`, or handing over an extensionless cache
+/// file, makes those consumers report `Unsupported image format`. Keep the
+/// original cached artwork for mfe itself and lazily create a separate,
+/// high-quality JPEG copy for MPRIS. We only advertise local art once it
+/// exists, leaving remote artwork as a fallback for consumers and for the
+/// period before mfe's download finishes.
 pub fn cached_file_url(url: &str) -> Option<String> {
     let trimmed = url.trim();
     if trimmed.is_empty() {
@@ -123,7 +127,19 @@ pub fn cached_file_url(url: &str) -> Option<String> {
     if size <= 64 {
         return None;
     }
-    let absolute = path.canonicalize().ok()?;
+
+    let mpris_jpeg = path.with_extension("mpris.jpg");
+    let mpris_size = fs::metadata(&mpris_jpeg).map(|m| m.len()).unwrap_or(0);
+    if mpris_size <= 64 {
+        let bytes = fs::read(&path).ok()?;
+        let image = decode(&bytes).ok()?.to_rgb8();
+        let mut encoded = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut encoded, 92);
+        encoder.encode_image(&image).ok()?;
+        fs::write(&mpris_jpeg, encoded).ok()?;
+    }
+
+    let absolute = mpris_jpeg.canonicalize().ok()?;
     Some(file_url(&absolute))
 }
 
@@ -380,19 +396,57 @@ mod tests {
     }
 
     #[test]
-    fn cached_file_url_only_advertises_real_cached_covers() {
+    fn cached_file_url_only_advertises_real_cached_covers_and_converts_to_jpeg() {
         let source = format!(
-            "https://example.invalid/mfe-cached-file-url-{}.jpg",
+            "https://example.invalid/mfe-cached-file-url-{}.png",
             std::process::id()
         );
         let path = cached(&source);
         assert_eq!(cached_file_url(&source), None);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        fs::write(&path, vec![7u8; 128]).unwrap();
+        let image = image::RgbImage::from_fn(32, 32, |x, y| {
+            image::Rgb([(x * 4) as u8, (y * 4) as u8, 120])
+        });
+        image
+            .save_with_format(&path, image::ImageFormat::Png)
+            .unwrap();
+
         let url = cached_file_url(&source).expect("cached cover has a file URL");
         assert!(url.starts_with("file://"), "{url}");
         assert!(!url.contains(' '), "{url}");
-        let _ = fs::remove_file(path);
+        let local = url.strip_prefix("file://").unwrap();
+        assert!(local.ends_with(".mpris.jpg"), "{local}");
+        let jpeg = fs::read(local).unwrap();
+        assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
+        assert_eq!(&jpeg[jpeg.len() - 2..], &[0xFF, 0xD9]);
+
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("mpris.jpg"));
+    }
+
+    #[test]
+    fn cached_file_url_converts_webp_to_renderable_jpeg() {
+        let source = format!(
+            "https://example.invalid/mfe-cached-webp-{}.webp",
+            std::process::id()
+        );
+        let path = cached(&source);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let image = image::RgbImage::from_fn(32, 32, |x, y| {
+            image::Rgb([(x * 4) as u8, (y * 4) as u8, 120])
+        });
+        image
+            .save_with_format(&path, image::ImageFormat::WebP)
+            .unwrap();
+
+        let url = cached_file_url(&source).expect("WebP cover has a JPEG file URL");
+        let local = url.strip_prefix("file://").unwrap();
+        let jpeg = fs::read(local).unwrap();
+        assert_eq!(&jpeg[..2], &[0xFF, 0xD8]);
+        assert_eq!(&jpeg[jpeg.len() - 2..], &[0xFF, 0xD9]);
+
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("mpris.jpg"));
     }
 
     #[test]

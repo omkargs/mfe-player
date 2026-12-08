@@ -107,6 +107,50 @@ fn cached(url: &str) -> PathBuf {
     config::artwork_dir().join(hash(url))
 }
 
+/// Return a `file://` URL for an already-cached cover.
+///
+/// MPRIS consumers can read local files reliably; in particular, some widget
+/// artwork fetchers have trouble with remote CDN URLs or source image formats.
+/// We only advertise local art once it exists, leaving remote artwork as a
+/// fallback for consumers and for the period before mfe's download finishes.
+pub fn cached_file_url(url: &str) -> Option<String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = cached(trimmed);
+    let size = fs::metadata(&path).ok()?.len();
+    if size <= 64 {
+        return None;
+    }
+    let absolute = path.canonicalize().ok()?;
+    Some(file_url(&absolute))
+}
+
+fn file_url(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    let mut encoded = String::with_capacity(raw.len());
+    for byte in raw.as_bytes() {
+        match *byte {
+            b'A'..=b'Z'
+            | b'a'..=b'z'
+            | b'0'..=b'9'
+            | b'-'
+            | b'.'
+            | b'_'
+            | b'~'
+            | b'/' => encoded.push(*byte as char),
+            byte => encoded.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    if encoded.starts_with('/') {
+        format!("file://{encoded}")
+    } else {
+        // Windows drive letters need a leading slash before `C:`.
+        format!("file:///{encoded}")
+    }
+}
+
 /// Covers are small, but a library can add up. Keep the cache useful instead
 /// of letting it grow forever; override with MFE_ARTWORK_CACHE_MB.
 const DEFAULT_CACHE_MB: u64 = 128;
@@ -327,6 +371,28 @@ mod tests {
         assert_eq!(evict(&dir, 4096), 0);
         assert!(dir.join("one").exists());
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn file_urls_are_absolute_and_percent_encoded() {
+        let url = file_url(Path::new("/tmp/MFE Cover/cover image.jpg"));
+        assert_eq!(url, "file:///tmp/MFE%20Cover/cover%20image.jpg");
+    }
+
+    #[test]
+    fn cached_file_url_only_advertises_real_cached_covers() {
+        let source = format!(
+            "https://example.invalid/mfe-cached-file-url-{}.jpg",
+            std::process::id()
+        );
+        let path = cached(&source);
+        assert_eq!(cached_file_url(&source), None);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, vec![7u8; 128]).unwrap();
+        let url = cached_file_url(&source).expect("cached cover has a file URL");
+        assert!(url.starts_with("file://"), "{url}");
+        assert!(!url.contains(' '), "{url}");
+        let _ = fs::remove_file(path);
     }
 
     #[test]

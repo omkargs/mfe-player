@@ -182,11 +182,11 @@ fn run_server(
                         (update.duration_secs * 1_000_000.0) as i64,
                     ));
                 }
-                if let Some(art) = update
-                    .art_url
-                    .clone()
-                    .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
-                {
+                if let Some(art) = update.art_url.clone().filter(|url| {
+                    url.starts_with("http://")
+                        || url.starts_with("https://")
+                        || url.starts_with("file://")
+                }) {
                     metadata = metadata.art_url(art);
                 }
                 let _ = player.set_metadata(metadata.build()).await;

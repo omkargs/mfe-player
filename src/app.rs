@@ -1007,6 +1007,18 @@ fn normalize_eq_gains(raw: &[f64]) -> [f64; 10] {
     gains
 }
 
+fn media_art_url(url: Option<String>) -> Option<String> {
+    let url = url.filter(|url| !url.trim().is_empty());
+    #[cfg(target_os = "linux")]
+    {
+        url.map(|url| crate::artwork::cached_file_url(&url).unwrap_or(url))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        url
+    }
+}
+
 impl App {
     pub fn new(config: AppConfig) -> Result<Self> {
         Self::build(config, false)
@@ -2474,10 +2486,11 @@ impl App {
                 .as_ref()
                 .map(|track| track.album.clone())
                 .unwrap_or_default(),
-            art_url: self
-                .now_playing
-                .as_ref()
-                .and_then(|track| track.artwork.clone()),
+            art_url: media_art_url(
+                self.now_playing
+                    .as_ref()
+                    .and_then(|track| track.artwork.clone()),
+            ),
             duration_secs: duration,
             position_secs: snapshot.position,
             paused: snapshot.paused,
@@ -2494,7 +2507,7 @@ impl App {
             .to_string(),
         };
         let signature = format!(
-            "{}|{}|{}|{}|{}|{}|{}|{:.0}|{:.0}|{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}|{}|{:.0}|{:.0}|{}|{}|{}|{}",
             update.title,
             update.artist,
             update.album,
@@ -2506,7 +2519,8 @@ impl App {
             update.position_secs,
             update.duration_secs,
             update.can_next,
-            update.can_previous
+            update.can_previous,
+            update.art_url.as_deref().unwrap_or("")
         );
         if self.media_signature.as_deref() != Some(signature.as_str()) {
             self.media.push(update);

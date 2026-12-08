@@ -1007,6 +1007,10 @@ fn normalize_eq_gains(raw: &[f64]) -> [f64; 10] {
     gains
 }
 
+fn autoplay_music(track: &Track) -> bool {
+    track.is_music() && recommend::low_quality_reason(track).is_none()
+}
+
 fn media_art_url(url: Option<String>) -> Option<String> {
     let url = url.filter(|url| !url.trim().is_empty());
     #[cfg(target_os = "linux")]
@@ -3002,10 +3006,12 @@ impl App {
                     if let Ok(raw) = run_plugin(plugin, &args, Duration::from_secs(25)) {
                         if let Ok(payload) = serde_json::from_str::<SearchPayload>(&raw) {
                             let results = payload.into_results();
-                            if !results.tracks.is_empty() {
-                                found = results.tracks;
-                                break 'queries;
+                            let has_music = results.tracks.iter().any(autoplay_music);
+                            if !has_music {
+                                continue;
                             }
+                            found.extend(results.tracks);
+                            break 'queries;
                         }
                     }
                 }
@@ -3034,7 +3040,7 @@ impl App {
         let mut candidates: Vec<Track> = Vec::new();
         let mut seen = HashSet::new();
         for track in &tracks {
-            if !track.is_music()
+            if !autoplay_music(track)
                 || queue_ids.contains(&track.id)
                 || current_id.as_deref() == Some(track.id.as_str())
                 || !seen.insert(track.id.clone())
@@ -3069,6 +3075,9 @@ impl App {
                 },
             );
             for mut track in plan.tracks {
+                if !autoplay_music(&track) {
+                    continue;
+                }
                 track.auto_queued = true;
                 self.radio_history.insert(track.id.clone());
                 self.queue.push(track);
@@ -3077,8 +3086,9 @@ impl App {
             self.probe_tags.extend(plan.probes);
         }
 
-        // Radio fallback (also used when taste has nothing to work with yet).
-        if added == 0 {
+        // Non-taste radio fallback. Taste mode must not re-admit candidates
+        // that its safety/quality/ranking filters rejected.
+        if added == 0 && !taste_mode {
             for track in &candidates {
                 if self.radio_history.contains(&track.id) || recent_ids.contains(&track.id) {
                     continue;
@@ -3093,7 +3103,7 @@ impl App {
                 }
             }
         }
-        if added == 0 {
+        if added == 0 && !taste_mode {
             for track in &candidates {
                 if recent_ids.contains(&track.id) {
                     continue;
@@ -7608,6 +7618,46 @@ fn rect_contains(rect: Rect, column: u16, row: u16) -> bool {
 #[cfg(test)]
 mod cache_tests {
     use super::*;
+
+    #[test]
+    fn autoplay_music_rejects_news_talk_long_and_low_quality() {
+        let song = Track {
+            id: "itunes:song".to_string(),
+            title: "Sunflower".to_string(),
+            artist: "Post Malone".to_string(),
+            album: "Sunflower".to_string(),
+            duration: Some(158),
+            artwork: None,
+            source: "itunes".to_string(),
+            year: None,
+            genre: Vec::new(),
+            tags: Vec::new(),
+            auto_queued: false,
+        };
+        assert!(autoplay_music(&song));
+
+        let mut news = song.clone();
+        news.title = "Sky News".to_string();
+        assert!(!autoplay_music(&news));
+
+        let mut talk = song.clone();
+        talk.title = "Morning".to_string();
+        talk.genre.push("Podcast".to_string());
+        assert!(!autoplay_music(&talk));
+
+        let mut long = song.clone();
+        long.duration = Some(60 * 60);
+        assert!(!autoplay_music(&long));
+
+        let mut slop = song.clone();
+        slop.title = "Sunflower (slowed + reverb)".to_string();
+        assert!(!autoplay_music(&slop));
+
+        let mut hour_loop = song.clone();
+        hour_loop.title = "Sunflower (1 Hour Loop)".to_string();
+        hour_loop.duration = Some(60 * 20);
+        assert!(!autoplay_music(&hour_loop));
+    }
 
     #[test]
     fn timed_cache_drops_expired_and_oldest_entries() {

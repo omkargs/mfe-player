@@ -29,6 +29,15 @@ fn is_false(value: &bool) -> bool {
     !*value
 }
 
+fn contains_term(text: &str, term: &str) -> bool {
+    if term.contains(' ') || term.contains('-') {
+        text.contains(term)
+    } else {
+        text.split(|char: char| !char.is_alphanumeric())
+            .any(|word| word == term)
+    }
+}
+
 impl Track {
     pub fn search_text(&self) -> String {
         format!(
@@ -84,9 +93,71 @@ impl Track {
             "sermon",
             "lecture",
             "full episode",
-            "episode ",
+            "episode",
+            "news report",
+            "news update",
+            "news bulletin",
+            "news program",
+            "news hour",
+            "current affairs",
+            "press briefing",
+            "daily briefing",
+            "morning report",
+            "morning edition",
+            "world service",
+            "spoken word",
+            "spoken",
+            "narration",
+            "speech",
+            "cnn",
+            "npr",
+            "msnbc",
+            "cnbc",
+            "pbs",
+            "c-span",
+            "reuters",
+            "bloomberg",
+            "al jazeera",
+            "bbc radio",
+            "bbc world",
+            "the daily",
         ];
-        !TALK.iter().any(|word| haystack.contains(word))
+        if TALK.iter().any(|word| contains_term(&haystack, word)) {
+            return false;
+        }
+
+        let metadata = self
+            .genre
+            .iter()
+            .chain(self.tags.iter())
+            .cloned()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
+        const TALK_METADATA: &[&str] = &[
+            "news",
+            "talk",
+            "podcast",
+            "spoken word",
+            "spoken",
+            "speech",
+            "narration",
+            "audiobook",
+            "interview",
+            "current affairs",
+            "radio show",
+            "talk show",
+            "news radio",
+            "talk radio",
+            "public radio",
+            "sermon",
+            "lecture",
+            "non-music",
+            "nonmusic",
+            "sound effects",
+            "field recording",
+        ];
+        !TALK_METADATA.iter().any(|word| contains_term(&metadata, word))
     }
 }
 
@@ -389,5 +460,26 @@ mod tests {
     fn songs_are_music() {
         assert!(track("itunes", "Sunflower", "Post Malone", Some(158)).is_music());
         assert!(track("youtube", "Heat Waves", "Glass Animals", Some(238)).is_music());
+    }
+
+    #[test]
+    fn ordinary_songs_containing_talk_words_are_not_misclassified() {
+        assert!(track("itunes", "Speechless", "Someone", Some(200)).is_music());
+        assert!(track("itunes", "We Don't Talk Anymore", "Charlie Puth", Some(200)).is_music());
+        assert!(track("itunes", "Radio Ga Ga", "Queen", Some(200)).is_music());
+        assert!(track("itunes", "Stereo Love (Radio Edit)", "Edward Maya", Some(200)).is_music());
+    }
+
+    #[test]
+    fn news_talk_stations_and_metadata_are_not_music() {
+        assert!(!track("internetarchive", "CNN", "CNN", Some(300)).is_music());
+        assert!(!track("internetarchive", "Morning Edition", "NPR", Some(300)).is_music());
+        assert!(!track("internetarchive", "Morning Edition", "BBC World Service", Some(300)).is_music());
+        let mut tagged = track("internetarchive", "Morning", "Someone", Some(300));
+        tagged.genre.push("News".to_string());
+        assert!(!tagged.is_music());
+        let mut spoken = track("internetarchive", "Reading", "Someone", Some(300));
+        spoken.genre.push("Spoken Word".to_string());
+        assert!(!spoken.is_music());
     }
 }
